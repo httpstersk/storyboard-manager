@@ -11,6 +11,7 @@ import {
 } from "@/lib/character-mode-settings"
 import { isImageDataUrl } from "@/lib/image-data"
 import {
+  DEFAULT_IMAGE_MODEL,
   IMAGE_MODELS,
   IMAGE_RESOLUTIONS,
   type ImageModel,
@@ -29,7 +30,11 @@ import {
   SCENE_TIME_LIMITS,
   type SelectOption,
 } from "@/lib/storyboard"
-import { IMAGE_UPLOAD_RULES, MAX_NOTE_LENGTH } from "@/lib/validation"
+import {
+  IMAGE_UPLOAD_RULES,
+  MAX_NOTE_LENGTH,
+  MAX_TITLE_LENGTH,
+} from "@/lib/validation"
 
 /**
  * Maximum number of image references accepted per storyboard image-generation
@@ -85,7 +90,9 @@ export const dataUrlSchema = z
 export const characterModeSchema = z.enum(CHARACTER_MODES).default("multiple")
 
 /** Runtime schema for the image model preference. */
-export const imageModelSchema = z.enum(IMAGE_MODELS).default("nano-banana-pro")
+export const imageModelSchema = z
+  .enum(IMAGE_MODELS)
+  .default(DEFAULT_IMAGE_MODEL)
 
 /** Runtime schema for the 1K / 2K / 4K output resolution preference. */
 export const imageResolutionSchema = z.enum(IMAGE_RESOLUTIONS).default("2K")
@@ -126,17 +133,26 @@ export const storyboardGenerationRequestSchema = z
     }
   )
 
-const generatedShotSchema = z.enum(["CU", "MCU", "MS", "WS"])
+/** Runtime schema for planned shot sizes. */
+export const generatedShotSchema = z.enum(["CU", "MCU", "MS", "WS"])
 
 /** Builds a Zod enum from select-option values, keeping one source of truth. */
 function enumFromOptions(options: SelectOption[]): z.ZodType<string> {
   return z.enum(options.map((option) => option.value) as [string, ...string[]])
 }
 
-const generatedCameraSchema = enumFromOptions(CAMERA_OPTIONS)
-const generatedLensSchema = enumFromOptions(LENS_OPTIONS)
-const generatedLightingSchema = enumFromOptions(LIGHTING_OPTIONS)
-const generatedMovementSchema = enumFromOptions(MOVEMENT_OPTIONS)
+/** Runtime schema for planned camera bodies. */
+export const generatedCameraSchema = enumFromOptions(CAMERA_OPTIONS)
+
+/** Runtime schema for planned lenses. */
+export const generatedLensSchema = enumFromOptions(LENS_OPTIONS)
+
+/** Runtime schema for planned lighting conditions. */
+export const generatedLightingSchema = enumFromOptions(LIGHTING_OPTIONS)
+
+/** Runtime schema for planned camera movements. */
+export const generatedMovementSchema = enumFromOptions(MOVEMENT_OPTIONS)
+
 const generatedTimeSchema = z
   .number()
   .int()
@@ -167,7 +183,7 @@ export const storyboardPlanSchema = z.object({
         message: `Scene count must fill a grid: ${GENERATED_SCENE_COUNTS.join(", ")}.`,
       }
     ),
-  title: z.string().trim().min(1).max(60),
+  title: z.string().trim().min(1).max(MAX_TITLE_LENGTH),
 })
 
 /** Structured scene plan produced by the storyboard planner. */
@@ -190,7 +206,7 @@ export const storyboardGenerationResponseSchema = z.object({
       timeSeconds: generatedTimeSchema,
     })
   ),
-  title: z.string().trim().min(1).max(60),
+  title: z.string().trim().min(1).max(MAX_TITLE_LENGTH),
 })
 
 /** Runtime schema for requests that analyse uploaded visual-style images. */

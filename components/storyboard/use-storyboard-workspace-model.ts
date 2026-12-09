@@ -276,8 +276,8 @@ function useStoryboardWorkspaceModel(): StoryboardWorkspaceModel {
   const handleImageModelChange = (value: string) => {
     if (isImageModel(value)) {
       setImageModel(value)
-      // Keep the stored resolution valid for the newly selected model
-      // (e.g. 4K snaps to 2K when switching to Seedream 5 Pro).
+      // Keep the stored resolution valid when switching between models
+      // with different supported resolution tiers.
       setImageResolution(clampResolution(value, imageResolution))
     }
   }

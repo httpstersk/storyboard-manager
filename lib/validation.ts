@@ -65,7 +65,7 @@ export function sanitizeNote(value: string): string {
 }
 
 /** Maximum length of a board title. */
-const MAX_TITLE_LENGTH = 60
+export const MAX_TITLE_LENGTH = 60
 
 /**
  * Normalises a board title: strips control characters and enforces

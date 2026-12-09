@@ -1,24 +1,78 @@
 /**
- * Registry of the selectable fal image models.
+ * Registry of the selectable image generation models.
  *
- * Owns the model enum, per-model fal endpoint IDs, display labels, and
- * resolution support so the UI, schemas, and API routes share one source
- * of truth.
+ * Owns the model enum, per-model fal endpoint IDs, Pika fallback paths,
+ * display labels, aspect ratios, and resolution support so the UI,
+ * schemas, and API routes share one source of truth.
  */
 
+/** Supported aspect-ratio labels accepted across the configured image models. */
+export const IMAGE_ASPECT_RATIOS = [
+  "1:1",
+  "1:4",
+  "1:8",
+  "2:3",
+  "3:2",
+  "3:4",
+  "4:1",
+  "4:3",
+  "4:5",
+  "5:4",
+  "8:1",
+  "9:16",
+  "16:9",
+  "21:9",
+] as const
+
+/** Aspect-ratio enum string accepted by fal and Pika image endpoints. */
+export type ImageAspectRatio = (typeof IMAGE_ASPECT_RATIOS)[number]
+
 /** Supported image models for storyboard generation and scene editing. */
-export const IMAGE_MODELS = ["nano-banana-pro", "seedream-5-pro"] as const
+export const IMAGE_MODELS = ["nano-banana-3", "seedream-5.5"] as const
 
 /** Selected image model for fal generation and editing. */
 export type ImageModel = (typeof IMAGE_MODELS)[number]
 
+/** Default image model used by settings persistence and API validation. */
+export const DEFAULT_IMAGE_MODEL: ImageModel = "nano-banana-3"
+
 /** Output resolutions offered by the Resolution segmented control. */
 export const IMAGE_RESOLUTIONS = ["1K", "2K", "4K"] as const
 
-/** Selected fal output resolution for generation and editing. */
+/** Selected output resolution for generation and editing. */
 export type ImageResolution = (typeof IMAGE_RESOLUTIONS)[number]
 
-/** Static configuration describing one selectable fal image model. */
+/** Aspect ratios accepted by Nano Banana 3 on fal.ai and Pika. */
+const NANO_BANANA_3_ASPECT_RATIOS: readonly ImageAspectRatio[] = [
+  "1:1",
+  "1:4",
+  "1:8",
+  "2:3",
+  "3:2",
+  "3:4",
+  "4:1",
+  "4:3",
+  "4:5",
+  "5:4",
+  "8:1",
+  "9:16",
+  "16:9",
+  "21:9",
+]
+
+/** Aspect ratios accepted by Seedream 5.5 on Pika. */
+const SEEDREAM_5_5_ASPECT_RATIOS: readonly ImageAspectRatio[] = [
+  "1:1",
+  "2:3",
+  "3:2",
+  "3:4",
+  "4:3",
+  "9:16",
+  "16:9",
+  "21:9",
+]
+
+/** Static configuration describing one selectable image model. */
 export interface ImageModelConfig {
   /** Fal model ID used when reference images accompany the prompt. */
   editModelId: string
@@ -37,36 +91,61 @@ export interface ImageModelConfig {
    * fallback is attempted regardless and any rejection surfaces normally.
    */
   pikaMaxReferenceImages: number | undefined
-  /** Output resolutions the model accepts, ordered low to high. */
+  /** Output resolutions Pika's fallback endpoint accepts, ordered low to high. */
+  pikaSupportedResolutions: readonly ImageResolution[]
+  /** Output aspect ratios the model accepts for enum-based aspect sizing. */
+  supportedAspectRatios: readonly ImageAspectRatio[]
+  /** Output resolutions the model accepts on fal.ai, ordered low to high. */
   supportedResolutions: readonly ImageResolution[]
 }
 
-/** Per-model fal endpoints, Pika fallback endpoints, and resolution support. */
+/** Per-model fal endpoints, Pika fallback endpoints, and capability support. */
 export const IMAGE_MODEL_CONFIGS: Record<ImageModel, ImageModelConfig> = {
-  "nano-banana-pro": {
-    editModelId: "fal-ai/nano-banana-pro/edit",
-    generateModelId: "fal-ai/nano-banana-pro",
-    label: "Nano Banana",
-    pikaEditPath: "/v1/media/google/gemini-3-pro-image/image-to-image",
-    pikaMaxReferenceImages: undefined,
+  "nano-banana-3": {
+    editModelId: "google/nano-banana-3/edit",
+    generateModelId: "google/nano-banana-3",
+    label: "Nano Banana 3",
+    pikaEditPath: "/v1/media/google/gemini-nano-banana-3/image-to-image",
+    // Pika documents 1–14 reference images for Nano Banana 3 image-to-image.
+    pikaMaxReferenceImages: 14,
+    // 8K (~100 MB PNG) is intentionally excluded to stay under upload limits.
+    pikaSupportedResolutions: ["1K", "2K", "4K"],
+    supportedAspectRatios: NANO_BANANA_3_ASPECT_RATIOS,
     supportedResolutions: ["1K", "2K", "4K"],
   },
-  "seedream-5-pro": {
-    editModelId: "bytedance/seedream/v5/pro/edit",
-    generateModelId: "bytedance/seedream/v5/pro/text-to-image",
-    label: "Seedream 5",
-    pikaEditPath: "/v1/media/bytedance/seedream-5.0-pro/image-to-image",
-    // Pika's Seedream 5 Pro editing endpoint documents a hard 10-image cap.
+  "seedream-5.5": {
+    editModelId: "bytedance/seedream/v5.5/edit",
+    generateModelId: "bytedance/seedream/v5.5/text-to-image",
+    label: "Seedream 5.5",
+    pikaEditPath: "/v1/media/bytedance/seedream-5.5/image-to-image",
+    // Pika's Seedream 5.5 image-to-image endpoint documents a 10-image cap.
     pikaMaxReferenceImages: 10,
-    // Seedream 5 Pro caps total output pixels at 2048x2048 on fal, so 4K
-    // is not offered.
-    supportedResolutions: ["1K", "2K"],
+    // Pika's Seedream 5.5 `size` enum accepts 1K, 1.5K, and 2K (no 4K).
+    pikaSupportedResolutions: ["1K", "2K"],
+    supportedAspectRatios: SEEDREAM_5_5_ASPECT_RATIOS,
+    // fal.ai Seedream 5.5 accepts custom image_size up to 8,294,400 px (4K).
+    supportedResolutions: ["1K", "2K", "4K"],
   },
 }
 
 /**
- * Snaps a resolution the model does not support down to its highest
- * supported one (for example 4K becomes 2K on Seedream 5 Pro).
+ * Snaps a resolution Pika does not support for `imageModel` down to Pika's
+ * highest supported tier (for example 4K becomes 2K on Seedream 5.5).
+ */
+export function clampPikaResolution(
+  imageModel: ImageModel,
+  resolution: ImageResolution
+): ImageResolution {
+  const { pikaSupportedResolutions } = IMAGE_MODEL_CONFIGS[imageModel]
+
+  return pikaSupportedResolutions.includes(resolution)
+    ? resolution
+    : pikaSupportedResolutions[pikaSupportedResolutions.length - 1]
+}
+
+/**
+ * Snaps a resolution the model does not support on fal.ai down to its
+ * highest supported tier.
  */
 export function clampResolution(
   imageModel: ImageModel,
@@ -126,4 +205,11 @@ export function resolvePikaMaxReferenceImages(
   imageModel: ImageModel
 ): number | undefined {
   return IMAGE_MODEL_CONFIGS[imageModel].pikaMaxReferenceImages
+}
+
+/** Resolves the aspect ratios accepted by `imageModel`. */
+export function resolveSupportedAspectRatios(
+  imageModel: ImageModel
+): readonly ImageAspectRatio[] {
+  return IMAGE_MODEL_CONFIGS[imageModel].supportedAspectRatios
 }

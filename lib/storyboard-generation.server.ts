@@ -3,11 +3,6 @@ import sharp from "sharp"
 import { type CharacterMode } from "@/lib/character-mode-settings"
 import { DEPTH_MAP_STYLE_PROMPT } from "@/lib/depth-map-style-settings"
 import { type StoryboardLayout } from "@/lib/generation"
-import {
-  clampResolution,
-  type ImageModel,
-  type ImageResolution,
-} from "@/lib/image-models"
 import { type ShotMode } from "@/lib/shot-mode-settings"
 
 /** Width of every normalized storyboard frame in pixels. */
@@ -15,32 +10,6 @@ const FRAME_WIDTH = 640
 
 /** Height of every normalized storyboard frame in pixels. */
 const FRAME_HEIGHT = 360
-
-/**
- * Total-pixel bounds accepted by Seedream's custom `image_size` input.
- * 1K targets the API minimum; 2K targets the API maximum.
- */
-const SEEDREAM_TOTAL_PIXEL_BOUNDS = {
-  max: 2_048 * 2_048,
-  min: 1_024 * 1_024,
-} as const
-
-/**
- * Aspect ratios accepted by Fal Nano Banana (`aspect_ratio` provider option).
- * Keep this list in sync with the API — wider composites snap to `21:9`.
- */
-const SUPPORTED_ASPECT_RATIOS = [
-  { label: "1:1", value: 1 },
-  { label: "4:5", value: 4 / 5 },
-  { label: "3:4", value: 3 / 4 },
-  { label: "2:3", value: 2 / 3 },
-  { label: "9:16", value: 9 / 16 },
-  { label: "5:4", value: 5 / 4 },
-  { label: "4:3", value: 4 / 3 },
-  { label: "3:2", value: 3 / 2 },
-  { label: "16:9", value: 16 / 9 },
-  { label: "21:9", value: 21 / 9 },
-] as const
 
 interface CompositePromptOptions {
   /** Number of leading input images that define character identity. */
@@ -513,100 +482,6 @@ function buildReferenceDirections({
   }
 
   return directions.join("\n")
-}
-
-interface CompositeProviderOptionsInput {
-  /** Selected image model for this generation. */
-  imageModel: ImageModel
-  /** Grid dimensions of the composite contact sheet. */
-  layout: StoryboardLayout
-  /** Number of reference images attached to the prompt. */
-  referenceImageCount: number
-  /** Preferred output resolution; clamped to what the model supports. */
-  resolution: ImageResolution
-}
-
-/**
- * Builds the fal provider options for composite generation. Nano Banana
- * sizes via `aspect_ratio` + `resolution`; Seedream via a custom
- * `image_size` computed for the grid.
- */
-export function buildCompositeProviderOptions({
-  imageModel,
-  layout,
-  referenceImageCount,
-  resolution,
-}: CompositeProviderOptionsInput): Record<
-  string,
-  boolean | string | { height: number; width: number }
-> {
-  const sharedOptions = {
-    outputFormat: "jpeg",
-    // Both models' edit endpoints require image_urls even for one
-    // reference image.
-    useMultipleImages: referenceImageCount > 0,
-  }
-
-  if (imageModel === "seedream-5-pro") {
-    return {
-      ...sharedOptions,
-      image_size: chooseCompositeImageSize(layout, resolution),
-    }
-  }
-
-  return {
-    ...sharedOptions,
-    aspect_ratio: chooseCompositeAspectRatio(layout),
-    limit_generations: true,
-    resolution,
-  }
-}
-
-/**
- * Computes a custom Seedream `image_size` matching the grid's aspect ratio.
- * 1K fills the API's minimum total-pixel bound and 2K its maximum, so the
- * dimensions round outward or inward respectively to stay in range.
- */
-export function chooseCompositeImageSize(
-  { columns, rows }: StoryboardLayout,
-  resolution: ImageResolution
-): { height: number; width: number } {
-  const targetRatio = (columns * FRAME_WIDTH) / (rows * FRAME_HEIGHT)
-  const isMinimumBudget = clampResolution("seedream-5-pro", resolution) === "1K"
-  const pixelBudget = isMinimumBudget
-    ? SEEDREAM_TOTAL_PIXEL_BOUNDS.min
-    : SEEDREAM_TOTAL_PIXEL_BOUNDS.max
-  const round = isMinimumBudget ? Math.ceil : Math.floor
-  const exactHeight = Math.sqrt(pixelBudget / targetRatio)
-
-  return {
-    height: round(exactHeight),
-    width: round(exactHeight * targetRatio),
-  }
-}
-
-/**
- * Picks the supported model ratio nearest to the physical grid composition.
- */
-export function chooseCompositeAspectRatio({
-  columns,
-  rows,
-}: StoryboardLayout): (typeof SUPPORTED_ASPECT_RATIOS)[number]["label"] {
-  const targetRatio = (columns * FRAME_WIDTH) / (rows * FRAME_HEIGHT)
-  let closest: (typeof SUPPORTED_ASPECT_RATIOS)[number] =
-    SUPPORTED_ASPECT_RATIOS[0]
-  let closestDistance = Math.abs(closest.value - targetRatio)
-
-  for (const candidate of SUPPORTED_ASPECT_RATIOS.slice(1)) {
-    const distance = Math.abs(candidate.value - targetRatio)
-
-    if (distance < closestDistance) {
-      closest = candidate
-      closestDistance = distance
-    }
-  }
-
-  return closest.label
 }
 
 /**

@@ -8,6 +8,7 @@ import { resolveFalApiKey, resolvePikaApiKey } from "@/lib/api-route-config"
 import { extractHandlesFromSheets } from "@/lib/board-composer"
 import { type CharacterMode } from "@/lib/character-mode-settings"
 import { DEPTH_MAP_STYLE_PROMPT } from "@/lib/depth-map-style-settings"
+import { buildCompositeFalProviderOptions } from "@/lib/fal-image-options.server"
 import {
   foldMissingHandlesIntoScenes,
   layoutForSceneCount,
@@ -27,11 +28,23 @@ import {
 import { generateCompositeWithPika } from "@/lib/pika-image.server"
 import { runWithProviderFallback } from "@/lib/provider-fallback"
 import { type ShotMode } from "@/lib/shot-mode-settings"
+import { provisionalBoardTitle } from "@/lib/storyboard"
 import {
   buildCompositePrompt,
-  buildCompositeProviderOptions,
   normalizeAndSliceComposite,
 } from "@/lib/storyboard-generation.server"
+import {
+  buildFixedCountPlanSchema,
+  extractFixedCountPlan,
+  type GeneratedLayoutKey,
+  type GeneratedSceneCount,
+  isValidGeneratedSceneCount,
+  normalizeStoryboardPlanDraft,
+  resolveTargetSceneCount,
+  SCENE_COUNT_LAYOUT_LABELS,
+  type StoryboardPlanDraft,
+  storyboardPlanWireSchema,
+} from "@/lib/storyboard-plan"
 
 /** Long-running media generation allowance for supported Next.js hosts. */
 export const maxDuration = 300
@@ -192,7 +205,7 @@ async function generateComposite({
         n: 1,
         prompt: { images: allReferenceImages, text: compositePrompt },
         providerOptions: {
-          fal: buildCompositeProviderOptions({
+          fal: buildCompositeFalProviderOptions({
             imageModel,
             layout,
             referenceImageCount: allReferenceImages.length,
@@ -260,39 +273,57 @@ export async function POST(request: Request): Promise<Response> {
       ...effectiveStyleImageRefs,
     ]
     const characterHandles = extractHandlesFromSheets(characterSheets)
+    const directorSystemPrompt = buildDirectorSystemPrompt(
+      characterMode,
+      shotMode
+    )
+    const fallbackTitle = provisionalBoardTitle(prompt)
+    const planningPrompt = buildPlanningPrompt({
+      characterImageCount: characterImageRefs.length,
+      characterMode,
+      characterSheets,
+      depthMapStyle,
+      environmentImageCount: environmentImageRefs.length,
+      environmentSheets,
+      shotMode,
+      storyline: prompt,
+      styleImageCount: effectiveStyleImageRefs.length,
+      visualStyle: effectiveVisualStyle,
+    })
     const { output: planned } = await generateText({
       maxRetries: 1,
       model: openai("gpt-5.4-mini"),
       output: Output.object({
         description:
-          "A concise cinematic storyboard plan with 4, 6, 9, or 12 ordered scenes that fill a grid.",
+          "A concise cinematic storyboard plan with a chosen grid layout (2x2, 3x2, 3x3, or 4x3) and ordered scenes filling that exact grid.",
         name: "storyboard_plan",
-        schema: storyboardPlanSchema,
+        schema: storyboardPlanWireSchema,
       }),
-      prompt: buildPlanningPrompt({
-        characterImageCount: characterImageRefs.length,
-        characterMode,
-        characterSheets,
-        depthMapStyle,
-        environmentImageCount: environmentImageRefs.length,
-        environmentSheets,
-        shotMode,
-        storyline: prompt,
-        styleImageCount: effectiveStyleImageRefs.length,
-        visualStyle: effectiveVisualStyle,
-      }),
-      system: buildDirectorSystemPrompt(characterMode, shotMode),
+      prompt: planningPrompt,
+      system: directorSystemPrompt,
     })
 
     if (planned === undefined) {
       throw new Error("The planner returned no structured storyboard plan.")
     }
 
-    const plan = await ensurePlanCoversCharacters(
+    const normalizedDraft = normalizeStoryboardPlanDraft(planned, fallbackTitle)
+    const gridFilledPlan = await ensurePlanFillsGrid({
       characterHandles,
       characterMode,
-      planned
-    )
+      declaredLayout: planned.layout,
+      directorSystemPrompt,
+      draft: normalizedDraft,
+      fallbackTitle,
+      planningPrompt,
+    })
+    const coveredPlan = await ensurePlanCoversCharacters({
+      characterHandles,
+      characterMode,
+      fallbackTitle,
+      plan: gridFilledPlan,
+    })
+    const plan = storyboardPlanSchema.parse(coveredPlan)
 
     const layout = layoutForSceneCount(plan.scenes.length)
     const layoutPlaceholder = await readLayoutPlaceholder(layout)
@@ -383,7 +414,7 @@ interface PlanningPromptOptions {
 
 /**
  * Prompt that asks the planner to revise actions so omitted `@handles`
- * appear, without changing scene count or craft fields.
+ * appear across the exact fixed scene slots (`scene01`..`sceneNN`).
  */
 function buildCastRepairPrompt(
   characterMode: CharacterMode,
@@ -397,10 +428,54 @@ function buildCastRepairPrompt(
 
   return `The following storyboard plan omitted named characters that must appear in at least one scene action: ${missingHandles.join(", ")}.
 
-Revise only scene actions (and dialogue if needed) so each omitted @handle appears in at least one action. Keep the same title, the same number of scenes, and every craft field (shot, camera, lens, movement, lighting, timeSeconds). Each action stays at most 140 characters. ${sharingInstruction}
+Revise only scene actions (and dialogue if needed) so each omitted @handle appears in at least one action. Populate all ${plan.scenes.length} ordered scene slots (scene01 through scene${String(plan.scenes.length).padStart(2, "0")}), keeping the same title and every craft field (shot, camera, lens, movement, lighting, timeSeconds). Each action stays at most 140 characters. ${sharingInstruction}
 
 Current plan:
 ${JSON.stringify(plan)}`
+}
+
+/**
+ * Prompt that asks the director to expand or tighten an off-grid draft so it
+ * fills an exact grid-filling scene count without losing narrative quality.
+ */
+function buildGridCountRepairPrompt({
+  characterMode,
+  draft,
+  missingHandles,
+  planningPrompt,
+  targetCount,
+}: {
+  characterMode: CharacterMode
+  draft: StoryboardPlanDraft
+  missingHandles: string[]
+  planningPrompt: string
+  targetCount: GeneratedSceneCount
+}): string {
+  const layoutLabel = SCENE_COUNT_LAYOUT_LABELS[targetCount]
+  const lastSlot = `scene${String(targetCount).padStart(2, "0")}`
+
+  if (draft.scenes.length === 0) {
+    return `${planningPrompt}
+
+Populate all ${targetCount} ordered scene slots (scene01 through ${lastSlot}) to completely fill the ${layoutLabel} grid.`
+  }
+
+  const delta = targetCount - draft.scenes.length
+  const adjustmentInstruction =
+    delta > 0
+      ? `Expand this ${draft.scenes.length}-scene draft to exactly ${targetCount} scenes to fill the ${layoutLabel} grid by adding ${delta} purposeful establishing, transition, or reaction beat${delta === 1 ? "" : "s"} where ${delta === 1 ? "it strengthens" : "they strengthen"} pacing. Preserve all existing key story beats and the ending.`
+      : `Tighten this ${draft.scenes.length}-scene draft to exactly ${targetCount} scenes to fill the ${layoutLabel} grid by merging or removing ${Math.abs(delta)} redundant beat${Math.abs(delta) === 1 ? "" : "s"}. Preserve the full story arc, ending, and every named character.`
+  const castInstruction =
+    missingHandles.length === 0
+      ? ""
+      : `\n\nAlso include these omitted named characters in at least one scene action (${characterMode === "isolated" ? "each in their own solo scene" : "naming them by @handle"}): ${missingHandles.join(", ")}.`
+
+  return `${adjustmentInstruction}
+
+Populate all ${targetCount} ordered scene slots (scene01 through ${lastSlot}) and keep the concise title (60 characters maximum). Keep each action a single drawable beat (140 characters maximum), and pace timeSeconds so the board totals 4 to 30 seconds.${castInstruction}
+
+Current draft:
+${JSON.stringify(draft)}`
 }
 
 /** Combines the shared director persona with the selected shot mode's rules. */
@@ -464,7 +539,7 @@ function buildPlanningPrompt({
 
   return `${PLANNING_SHOT_MODE_BRIEFS[shotMode]}
 
-Choose a scene count that fills an entire grid: 4 (2×2), 6 (3×2), 9 (3×3), or 12 (4×3). A short logline should use 4 or 6 beats; a full storyline should use 9 or 12. ${castCountGuidance} Every cell is a story beat — do not leave unused cells. Pace the whole board so the sum of timeSeconds is between 4 and 30.
+First set layout to a grid that fits the story — "2x2" (4 scenes), "3x2" (6 scenes), "3x3" (9 scenes), or "4x3" (12 scenes) — then write that exact number of scenes. A short logline should use "2x2" (4) or "3x2" (6) beats; a full storyline should use "3x3" (9) or "4x3" (12). ${castCountGuidance} Every cell is a story beat — do not leave unused cells. Pace the whole board so the sum of timeSeconds is between 4 and 30.
 
 For every scene:
 - action: one concise, drawable visual beat with exactly one primary subject action that ends on a visible state (140 characters maximum).${actionSharingClause}
@@ -574,14 +649,21 @@ function buildWrittenCharacterContext(
 }
 
 /**
- * Repairs a plan that dropped named characters, then folds any remaining
- * `@handles` into scene actions so generation cannot fail on cast coverage.
+ * Repairs a plan that dropped named characters using a grammar-locked
+ * fixed-count schema, then folds any remaining `@handles` into scene actions
+ * so generation cannot fail on cast coverage or schema validation.
  */
-async function ensurePlanCoversCharacters(
-  characterHandles: string[],
-  characterMode: CharacterMode,
+async function ensurePlanCoversCharacters({
+  characterHandles,
+  characterMode,
+  fallbackTitle,
+  plan,
+}: {
+  characterHandles: string[]
+  characterMode: CharacterMode
+  fallbackTitle: string
   plan: StoryboardPlan
-): Promise<StoryboardPlan> {
+}): Promise<StoryboardPlan> {
   const missingHandles = missingCharacterHandles(plan.scenes, characterHandles)
 
   if (missingHandles.length === 0) {
@@ -589,27 +671,32 @@ async function ensurePlanCoversCharacters(
   }
 
   let nextPlan = plan
+  const sceneCount = plan.scenes.length
 
-  try {
-    const { output: repaired } = await generateText({
-      maxRetries: 1,
-      model: openai("gpt-5.4-mini"),
-      output: Output.object({
-        description:
-          "The same storyboard plan with revised actions that name every omitted character.",
-        name: "storyboard_plan",
-        schema: storyboardPlanSchema,
-      }),
-      prompt: buildCastRepairPrompt(characterMode, missingHandles, plan),
-      system:
-        "You are a storyboard director repairing a plan so every named character appears.",
-    })
+  if (isValidGeneratedSceneCount(sceneCount)) {
+    try {
+      const { output: repaired } = await generateText({
+        maxRetries: 1,
+        model: openai("gpt-5.4-mini"),
+        output: Output.object({
+          description: `The same ${sceneCount}-scene storyboard plan with revised actions that name every omitted character.`,
+          name: "storyboard_plan_cast_repair",
+          schema: buildFixedCountPlanSchema(sceneCount),
+        }),
+        prompt: buildCastRepairPrompt(characterMode, missingHandles, plan),
+        system:
+          "You are a storyboard director repairing a plan so every named character appears.",
+      })
 
-    if (repaired !== undefined) {
-      nextPlan = repaired
+      if (repaired !== undefined) {
+        nextPlan = normalizeStoryboardPlanDraft(
+          extractFixedCountPlan(repaired),
+          fallbackTitle
+        )
+      }
+    } catch (error) {
+      console.error("Cast-coverage repair failed:", error)
     }
-  } catch (error) {
-    console.error("Cast-coverage repair failed:", error)
   }
 
   return {
@@ -620,4 +707,64 @@ async function ensurePlanCoversCharacters(
       characterMode
     ),
   }
+}
+
+/**
+ * Ensures the normalized draft fills an exact storyboard grid (4, 6, 9, or 12
+ * scenes). When the first pass drifts off-grid (for example, 8 scenes instead
+ * of 9), runs one director pass against a fixed-slot schema whose grammar
+ * guarantees the exact target scene count.
+ */
+async function ensurePlanFillsGrid({
+  characterHandles,
+  characterMode,
+  declaredLayout,
+  directorSystemPrompt,
+  draft,
+  fallbackTitle,
+  planningPrompt,
+}: {
+  characterHandles: string[]
+  characterMode: CharacterMode
+  declaredLayout: GeneratedLayoutKey
+  directorSystemPrompt: string
+  draft: StoryboardPlanDraft
+  fallbackTitle: string
+  planningPrompt: string
+}): Promise<StoryboardPlan> {
+  if (isValidGeneratedSceneCount(draft.scenes.length)) {
+    return draft
+  }
+
+  const targetCount = resolveTargetSceneCount(
+    draft.scenes.length,
+    declaredLayout
+  )
+  const missingHandles = missingCharacterHandles(draft.scenes, characterHandles)
+  const { output: repaired } = await generateText({
+    maxRetries: 1,
+    model: openai("gpt-5.4-mini"),
+    output: Output.object({
+      description: `A storyboard plan filling the exact ${SCENE_COUNT_LAYOUT_LABELS[targetCount]} grid with ${targetCount} ordered scenes.`,
+      name: "storyboard_plan_fixed_grid",
+      schema: buildFixedCountPlanSchema(targetCount),
+    }),
+    prompt: buildGridCountRepairPrompt({
+      characterMode,
+      draft,
+      missingHandles,
+      planningPrompt,
+      targetCount,
+    }),
+    system: directorSystemPrompt,
+  })
+
+  if (repaired === undefined) {
+    throw new Error("The planner returned no grid-aligned storyboard plan.")
+  }
+
+  return normalizeStoryboardPlanDraft(
+    extractFixedCountPlan(repaired),
+    fallbackTitle
+  )
 }

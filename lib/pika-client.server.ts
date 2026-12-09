@@ -41,7 +41,7 @@ const pikaJobSchema = z.object({
   error: pikaJobErrorSchema.nullish(),
   id: z.string(),
   output: z.unknown().nullish(),
-  status: z.enum(["queued", "running", "completed", "failed"]),
+  status: z.enum(["cancelled", "completed", "failed", "queued", "running"]),
 })
 
 /** A submitted or polled Pika media job. */
@@ -80,6 +80,13 @@ export async function awaitPikaJob(
 
     if (job.status === "completed") {
       return job.output
+    }
+
+    if (job.status === "cancelled") {
+      throw new PikaJobError(
+        job.error?.code ?? "cancelled",
+        job.error?.message ?? "Pika generation was cancelled."
+      )
     }
 
     if (job.status === "failed") {

@@ -8,18 +8,16 @@
 
 import { atomWithStorage } from "jotai/utils"
 
-import { type ImageModel } from "@/lib/image-models"
-
-/** Default preference: Nano Banana Pro, the previous default lineup's Pro tier. */
-const DEFAULT_IMAGE_MODEL: ImageModel = "nano-banana-pro"
+import { DEFAULT_IMAGE_MODEL, type ImageModel } from "@/lib/image-models"
 
 /**
  * Versioned localStorage key for {@link imageModelAtom}.
- * v2 switched values from `lite` / `pro` to full model identifiers.
+ * v3 migrated values from `nano-banana-pro` / `seedream-5-pro` to
+ * `nano-banana-3` / `seedream-5.5`.
  */
-const IMAGE_MODEL_SETTINGS_KEY = "storyboard-studio:image-model:v2"
+const IMAGE_MODEL_SETTINGS_KEY = "storyboard-studio:image-model:v3"
 
-/** Global, persisted Nano Banana Pro / Seedream 5 Pro preference. */
+/** Global, persisted Nano Banana 3 / Seedream 5.5 preference. */
 export const imageModelAtom = atomWithStorage<ImageModel>(
   IMAGE_MODEL_SETTINGS_KEY,
   DEFAULT_IMAGE_MODEL

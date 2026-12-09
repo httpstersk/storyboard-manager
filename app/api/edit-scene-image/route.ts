@@ -2,6 +2,7 @@ import { fal } from "@ai-sdk/fal"
 import { generateImage } from "ai"
 
 import { resolveFalApiKey, resolvePikaApiKey } from "@/lib/api-route-config"
+import { buildSceneEditFalProviderOptions } from "@/lib/fal-image-options.server"
 import {
   sceneImageEditRequestSchema,
   sceneImageEditResponseSchema,
@@ -68,19 +69,10 @@ async function generateEdit({
         n: 1,
         prompt: { images: [sourceImage], text: editPrompt },
         providerOptions: {
-          fal: {
-            outputFormat: "png",
-            // Seedream sizes via image_size; `auto` follows the source
-            // frame's aspect ratio and caps at 2K, absorbing an
-            // out-of-range 4K choice.
-            ...(imageModel === "seedream-5-pro"
-              ? { image_size: resolution === "1K" ? "auto_1K" : "auto_2K" }
-              : { limit_generations: true, resolution }),
-            // Both edit endpoints accept image_urls, not the singular
-            // image_url that the Fal provider uses by default for a
-            // prompt image.
-            useMultipleImages: true,
-          },
+          fal: buildSceneEditFalProviderOptions({
+            imageModel,
+            resolution,
+          }),
         },
       })
 
